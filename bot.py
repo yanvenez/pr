@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Panel Telegram pr.social + auto-follow Instagram (instagrapi)."""
+"""Panel Telegram pr.social + auto-follow Instagram (instagrapi) - Termux Edition"""
 import json, os, time, threading, random, urllib.request, urllib.parse, urllib.error
 from pathlib import Path
 
 # ==========================================
-# TOKEN & KONFIG
+# TOKEN & KONFIG (BACA DARI CONFIG.JSON)
 # ==========================================
-TOKEN = os.environ.get("TG_BOT_TOKEN")
-if not TOKEN:
-    raise SystemExit("FATAL: set TG_BOT_TOKEN di environment Railway.")
-
 BASE = Path(__file__).parent
 STATE = BASE / "state.json"
 SESSIONS = BASE / "sessions"; SESSIONS.mkdir(exist_ok=True)
@@ -20,11 +16,19 @@ def read_config():
     except Exception: return {}
 
 _cfg = read_config()
+
+# Ambil token dari config.json ATAU dari environment variable
+TOKEN = os.environ.get("TG_BOT_TOKEN") or _cfg.get("tg_bot_token")
+if not TOKEN:
+    raise SystemExit("FATAL: Isi 'tg_bot_token' di config.json!")
+
 PRSA = os.environ.get("PRSA_TOKEN") or _cfg.get("prsa_token") or _cfg.get("api_token", "")
+if not PRSA:
+    print("WARNING: 'prsa_token' kosong di config.json. API PR.Social tidak akan jalan.")
 
 API    = f"https://api.telegram.org/bot{TOKEN}"
 PR_API = "https://api.pr.social/api/v1"
-UA     = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+UA     = "Mozilla/5.0 (Linux; Android 13; SM-S908B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
 # ==========================================
 # STATE
@@ -85,10 +89,7 @@ def order_target(o):
 # INSTAGRAM (instagrapi)
 # ==========================================
 from instagrapi import Client
-from instagrapi.exceptions import (
-    ChallengeRequired, RateLimitError, UserNotFound,
-    ClientThrottledError, LoginRequired,
-)
+from instagrapi.exceptions import ChallengeRequired, RateLimitError, UserNotFound
 
 _ig_cache = {}
 
@@ -97,7 +98,8 @@ class IGAccount:
         self.username = username
         self.path = SESSIONS / f"{username}.json"
         self.client = Client()
-        self.client.delay_range = [3, 8]
+        # Jeda 5-15 detik antar aksi biar aman (karena pakai IP HP)
+        self.client.delay_range = [5, 15] 
         if self.path.exists():
             try: self.client.load_settings(self.path)
             except Exception: pass
@@ -137,7 +139,7 @@ def call(method, **params):
         return {"ok": False}
 
 MENU = json.dumps({
-    "keyboard": [["Status", "Antrean"], ["Riwayat", "Saldo"], ["Akun IG", "Auto Grind"]],
+    "keyboard": [["Status", "Riwayat"], ["Akun IG", "Auto Grind"]],
     "resize_keyboard": True
 })
 
@@ -201,7 +203,7 @@ def grind_loop(chat_id):
                 log_event("SKIP", f"report {oid}: {chk.get('error','?')}")
 
             set_current(target="-", status="jeda antar task", tahap="Jeda")
-            time.sleep(random.randint(10, 25))
+            time.sleep(random.randint(15, 30)) # Jeda agak lama biar aman
         time.sleep(5)
 
     set_current(target="-", status="grind berhenti", tahap="-")
@@ -220,28 +222,24 @@ def stop_grind():
     _grind_stop.set()
 
 # ==========================================
-# TEXT BUILDERS
+# TEXT BUILDERS & HANDLERS
 # ==========================================
 def status_text():
-    s = load_state(); q = s.get("queue", {}); cur = s.get("current", {})
+    s = load_state(); cur = s.get("current", {})
     ok = s.get("success", []); skip = s.get("skipped", [])
     return "\n".join([
-        "PR.SOCIAL TOOLS — Auto Follow",
-        f"Akun PR   : {s.get('pr_account','-')}",
+        "PR.SOCIAL TOOLS - Termux Edition",
         f"IG Linked : {s.get('ig_linked','-')}",
-        f"Balance   : {s.get('balance','-')}",
-        f"Pending   : {s.get('pending_balance','-')}",
-        f"Grind     : {'ON' if s.get('grind_on') else 'OFF'}",
+        f"Grind     : {'ON 🟢' if s.get('grind_on') else 'OFF 🔴'}",
         "",
-        "--- proses pengerjaan ---",
+        "--- proses ---",
         f"Target : {cur.get('target','-')}",
         f"Status : {cur.get('status','-')}",
-        f"Tahap  : {cur.get('tahap','-')}",
         "",
         f"--- sukses (total {len(ok)}) ---",
-        *[f"OK {x}" for x in ok[-5:]] or ["(belum ada)"],
+        *[f"OK {x}" for x in ok[-3:]] or ["(belum ada)"],
         f"--- gagal (total {len(skip)}) ---",
-        *[f"SKIP {x}" for x in skip[-5:]] or ["(belum ada)"],
+        *[f"SKIP {x}" for x in skip[-3:]] or ["(belum ada)"],
     ])
 
 def ig_text():
@@ -253,22 +251,6 @@ def ig_text():
     rows += ["", "Tambah: /addig", "Hapus: /delig <username>"]
     return "\n".join(rows)
 
-def saldo_text():
-    try:
-        data = json.loads((Path.home() / "workspace/wallet-watch/state.json").read_text())
-        b = data.get("balances", data); out = ["Saldo wallet:"]
-        for w, coins in b.items():
-            if not isinstance(coins, dict): continue
-            for c, v in coins.items():
-                d = v.get("display", "0") if isinstance(v, dict) else str(v)
-                if d not in ("0", "0.0", ""): out.append(f"- {w[:6]}…{w[-4:]} {c}: {d}")
-        return "\n".join(out) if len(out) > 1 else "Semua wallet 0."
-    except Exception:
-        return "Data saldo belum tersedia."
-
-# ==========================================
-# HANDLERS
-# ==========================================
 def handle(msg):
     chat_id = msg["chat"]["id"]
     text = (msg.get("text") or "").strip()
@@ -279,14 +261,34 @@ def handle(msg):
     if s.get("owner_chat_id") != chat_id:
         return
 
-    # proses input multi-step
     pending = s.get("pending")
     if pending and not text.startswith("/"):
         if pending.get("action") == "addig":
-            _do_addig(chat_id, text, s); return
-        if pending.get("action") == "setproxy":
-            s["default_proxy"] = text; s["pending"] = None; save_state(s)
-            call("sendMessage", chat_id=chat_id, text="✅ Proxy default disimpan.", reply_markup=MENU)
+            s["pending"] = None; save_state(s)
+            try:
+                if raw_count := text.count(":"):
+                    if "sessionid:" in text.lower():
+                        uname, sid = text.split(":", 1)
+                        sid = sid.replace("sessionid:", "", 1).strip()
+                        ig = IGAccount(uname.strip().lstrip("@"))
+                        ig.login_sessionid(sid)
+                    else:
+                        uname, pwd = text.split(":", 1)
+                        ig = IGAccount(uname.strip().lstrip("@"))
+                        ig.login_password(pwd.strip())
+                ig.client.get_timeline_feed() # Validasi
+            except Exception as e:
+                call("sendMessage", chat_id=chat_id, text=f"❌ Login gagal: {type(e).__name__}: {e}")
+                return
+
+            s = load_state()
+            accts = [a for a in s.get("accounts", []) if a["ig"] != ig.username]
+            accts.append({"ig": ig.username, "state": "confirmed"})
+            s["accounts"] = accts
+            s["ig_linked"] = ", ".join(a["ig"] for a in accts)
+            save_state(s)
+            _ig_cache[ig.username] = ig
+            call("sendMessage", chat_id=chat_id, text=f"✅ @{ig.username} login sukses!", reply_markup=MENU)
             return
 
     cmd = text.lower().lstrip("/").split()[0] if text else ""
@@ -295,22 +297,16 @@ def handle(msg):
         call("sendMessage", chat_id=chat_id, text="Panel pr.social siap. Pilih menu.", reply_markup=MENU)
     elif cmd == "status":
         call("sendMessage", chat_id=chat_id, text=status_text(), reply_markup=MENU)
-    elif cmd == "antrean":
-        call("sendMessage", chat_id=chat_id, text="Gunakan /status untuk ringkasan, /ig untuk akun.", reply_markup=MENU)
     elif cmd == "riwayat":
         st = load_state()
         lines = [f"Sukses ({len(st.get('success',[]))}):"] + (st.get("success", [])[-10:] or ["-"])
         lines += [f"\nGagal ({len(st.get('skipped',[]))}):"] + (st.get("skipped", [])[-10:] or ["-"])
         call("sendMessage", chat_id=chat_id, text="\n".join(lines), reply_markup=MENU)
-    elif cmd == "saldo":
-        call("sendMessage", chat_id=chat_id, text=saldo_text(), reply_markup=MENU)
     elif cmd in ("ig", "akun"):
         call("sendMessage", chat_id=chat_id, text=ig_text(), reply_markup=MENU)
     elif cmd == "addig":
         s["pending"] = {"action": "addig"}; save_state(s)
-        call("sendMessage", chat_id=chat_id,
-             text="Kirim salah satu format:\n1) `username:password`\n2) `username:sessionid:XXXX`",
-             parse_mode="Markdown")
+        call("sendMessage", chat_id=chat_id, text="Kirim format:\n1) `username:password`\n2) `username:sessionid:XXXX`", parse_mode="Markdown")
     elif cmd == "delig":
         parts = text.split(maxsplit=1)
         if len(parts) < 2: return
@@ -327,67 +323,15 @@ def handle(msg):
                 s["grind_on"] = True; save_state(s)
                 call("sendMessage", chat_id=chat_id, text="▶️ Auto-grind ON.", reply_markup=MENU)
             else:
-                call("sendMessage", chat_id=chat_id, text="Grind sudah jalan.", reply_markup=MENU)
+                call("sendMessage", chat_id=chat_id, text="Grind sudah jalan.")
         elif arg == "off":
             stop_grind(); s["grind_on"] = False; save_state(s)
             call("sendMessage", chat_id=chat_id, text="⏹️ Auto-grind OFF.", reply_markup=MENU)
         else:
             call("sendMessage", chat_id=chat_id, text="Pakai: /grind on  atau  /grind off")
-    elif cmd == "setproxy":
-        s["pending"] = {"action": "setproxy"}; save_state(s)
-        call("sendMessage", chat_id=chat_id, text="Kirim URL proxy, contoh:\nhttp://user:pass@ip:port")
-    elif cmd == "setprsa":
-        parts = text.split(maxsplit=1)
-        if len(parts) == 2:
-            cfg = read_config(); cfg["prsa_token"] = parts[1].strip(); CONFIG.write_text(json.dumps(cfg, indent=2))
-            call("sendMessage", chat_id=chat_id, text="✅ PRSA token disimpan di config.json (restart bot untuk apply).")
     elif cmd == "cancel":
         s["pending"] = None; save_state(s)
         call("sendMessage", chat_id=chat_id, text="Dibatalkan.", reply_markup=MENU)
-
-def _do_addig(chat_id, raw, s):
-    s["pending"] = None; save_state(s)
-    try:
-        if raw.count(":") >= 2 and "sessionid:" in raw.lower():
-            uname, sid = raw.split(":", 1)
-            sid = sid.replace("sessionid:", "", 1).strip()
-            ig = IGAccount(uname.strip().lstrip("@"))
-            ig.login_sessionid(sid)
-        else:
-            uname, pwd = raw.split(":", 1)
-            ig = IGAccount(uname.strip().lstrip("@"))
-            ig.login_password(pwd.strip())
-        ig.client.get_timeline_feed()  # validasi sesi
-    except Exception as e:
-        call("sendMessage", chat_id=chat_id, text=f"❌ Login gagal: {type(e).__name__}: {e}")
-        return
-
-    s = load_state()
-    accts = [a for a in s.get("accounts", []) if a["ig"] != ig.username]
-    accts.append({"ig": ig.username, "state": "confirmed"})
-    s["accounts"] = accts
-    s["ig_linked"] = ", ".join(a["ig"] for a in accts)
-    save_state(s)
-    _ig_cache[ig.username] = ig
-    call("sendMessage", chat_id=chat_id,
-         text=f"✅ @{ig.username} login sukses & disimpan di sessions/{ig.username}.json",
-         reply_markup=MENU)
-
-def handle_callback(cb):
-    chat_id = cb["message"]["chat"]["id"]
-    s = load_state()
-    if s.get("owner_chat_id") != chat_id: return
-    data = cb.get("data", "")
-    call("answerCallbackQuery", callback_query_id=cb["id"])
-
-    if data == "grind_toggle":
-        if s.get("grind_on"):
-            stop_grind(); s["grind_on"] = False; save_state(s)
-            call("sendMessage", chat_id=chat_id, text="⏹️ Auto-grind OFF.", reply_markup=MENU)
-        else:
-            if start_grind(chat_id):
-                s["grind_on"] = True; save_state(s)
-                call("sendMessage", chat_id=chat_id, text="▶️ Auto-grind ON.", reply_markup=MENU)
 
 # ==========================================
 # MAIN LOOP
@@ -398,21 +342,19 @@ def main():
             {"command": "start",  "description": "Buka panel"},
             {"command": "status", "description": "Status grind"},
             {"command": "addig",  "description": "Tambah akun IG"},
-            {"command": "delig",  "description": "Hapus akun IG"},
             {"command": "ig",     "description": "List akun IG"},
             {"command": "grind",  "description": "/grind on|off"},
-            {"command": "saldo",  "description": "Saldo wallet"},
         ]))
     except Exception: pass
 
     offset = 0
+    print("Bot berjalan...")
     while True:
         try:
             resp = call("getUpdates", offset=offset, timeout=30)
             for upd in resp.get("result", []):
                 offset = upd["update_id"] + 1
                 if "message" in upd: handle(upd["message"])
-                elif "callback_query" in upd: handle_callback(upd["callback_query"])
         except Exception as e:
             print("loop error:", e, flush=True)
             time.sleep(5)
